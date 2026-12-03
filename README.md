@@ -1,5 +1,7 @@
 # predictive-qa
 
+> **Demo project, demo pipeline.** This repository is a portfolio demo, so its CI is a demo too. To save GitHub Actions minutes it does not run on every push or pull request: it runs on a schedule, on the 1st and 16th of each month (about every 15 days), and on demand from the Actions tab. To use it as a real gate, add `push` and `pull_request` triggers back to the workflow. GitHub pauses scheduled workflows after 60 days without repository activity; re-enable them from the Actions tab.
+
 Rank commits by how likely they are to ship a bug, before they reach production.
 
 This is just-in-time defect prediction: mine a repository's history, label the commits that later needed a fix, train a model on the past, and score new pull requests. Everything runs on `git` and scikit-learn. No issue tracker, no SaaS, no GPU.
@@ -106,7 +108,7 @@ pqa demo --out /tmp/pqa-demo  # end-to-end on the synthetic repo
 
 ## Tests and CI
 
-GitHub Actions (`.github/workflows/ci.yml`) runs on every push and pull request to `main`, on Python 3.11 and 3.12, with the locked dependencies: the test suite, then `pqa demo` end to end. No network or secrets are needed.
+GitHub Actions (`.github/workflows/ci.yml`) runs on the 1st and 16th of each month and on demand, on Python 3.11 and 3.12, with the locked dependencies: the test suite, then `pqa demo` end to end. No network or secrets are needed.
 
 The SZZ tests build small git repositories inside the test, with fixed authors and dates, and assert exactly which commits get blamed: two inducing commits behind one fix, whitespace-only reformatting seen through, comment lines and docs ignored, fixes that only add lines, fixes touching too many files, and messages without a fix keyword. Other tests check that training labels only use fixes known at the cutoff, that features never look ahead, the effort metrics by hand, and the CLI end to end.
 
