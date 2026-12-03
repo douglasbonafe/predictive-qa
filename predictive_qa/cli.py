@@ -4,6 +4,7 @@
     pqa evaluate  --data data.csv [--report results.md]
     pqa train     --data data.csv --model model.pkl
     pqa score     --repo PATH --model model.pkl --range BASE..HEAD [--fail-on-high]
+    pqa demo      --out DIR
 """
 
 from __future__ import annotations
@@ -11,11 +12,13 @@ from __future__ import annotations
 import argparse
 import sys
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from .dataset import build_dataset
+from .demo import build_demo_repo, label_quality
 from .features import extract_features
 from .git_log import read_commits, run_git
 from .model import RiskModel, evaluate_naive, evaluate_rolling, train
@@ -96,15 +99,19 @@ def cmd_train(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_score(args: argparse.Namespace) -> int:
-    model = RiskModel.load(args.model)
-    commits = read_commits(args.repo)
-    target = set(run_git(args.repo, "rev-list", "--no-merges", args.range).split())
+def score_range(repo: str, model: RiskModel, rev_range: str) -> tuple[str, int]:
+    """Markdown risk table for the commits in `rev_range`, plus the high-risk count.
+
+    Features need the whole history behind each commit, so the history is read
+    up to the range's tip (the part after ".."), not only the range itself.
+    """
+    tip = rev_range.split("..")[-1] or "HEAD"
+    commits = read_commits(repo, tip)
+    target = set(run_git(repo, "rev-list", "--no-merges", rev_range).split())
     feats = pd.DataFrame(extract_features(commits))
     feats = feats[feats["sha"].isin(target)].reset_index(drop=True)
     if feats.empty:
-        print("No commits to score in that range.")
-        return 0
+        return "No commits to score in that range.", 0
 
     feats["risk"] = model.score(feats)
     feats = feats.sort_values("risk", ascending=False)
@@ -121,12 +128,46 @@ def cmd_score(args: argparse.Namespace) -> int:
         subject = str(r["message"]).replace("|", "/")[:60]
         out.append(f"| `{r['sha'][:8]}` {subject} | {r['risk']:.2f} ({flag}) | +{r['la']}/-{r['ld']} | {why} |")
     out += ["", "High risk means: get a second reviewer and run the full suite. It does not mean the commit is wrong."]
-    text = "\n".join(out)
+    return "\n".join(out), len(high)
+
+
+def cmd_score(args: argparse.Namespace) -> int:
+    model = RiskModel.load(args.model)
+    text, n_high = score_range(args.repo, model, args.range)
     print(text)
     if args.summary:
         with open(args.summary, "a") as fh:
             fh.write(text + "\n")
-    return 1 if (args.fail_on_high and len(high)) else 0
+    return 1 if (args.fail_on_high and n_high) else 0
+
+
+def cmd_demo(args: argparse.Namespace) -> int:
+    out = Path(args.out)
+    repo_dir = out / "payments-service"
+    print(f"Building synthetic payments-service history in {repo_dir} ...")
+    demo = build_demo_repo(repo_dir, n_commits=args.commits)
+    truth = demo.truth_frame()
+    truth.to_csv(out / "truth.csv", index=False)
+
+    df = build_dataset(str(repo_dir))
+    df.to_csv(out / "data.csv", index=False)
+    quality = label_quality(truth, df)
+    lines = ["## SZZ labels vs. the generator's ground truth", "",
+             "| | value |", "|---|---|"]
+    for key, value in quality.items():
+        lines.append(f"| {key} | {value:.2f} |" if isinstance(value, float) else f"| {key} | {value} |")
+    print("\n".join(lines) + "\n")
+
+    report = render_report("payments-service (synthetic)", df)
+    (out / "report.md").write_text("\n".join(lines) + "\n\n" + report)
+    print(report)
+
+    model = train(df, maturity_days=args.maturity_days)
+    model.save(str(out / "model.pkl"))
+    text, _ = score_range(str(repo_dir), model, f"main..{demo.feature_branch}")
+    print(text)
+    print(f"\nArtifacts: {out}/truth.csv, data.csv, report.md, model.pkl")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -159,6 +200,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--summary", help="append the markdown table to this file (e.g. $GITHUB_STEP_SUMMARY)")
     s.add_argument("--fail-on-high", action="store_true")
     s.set_defaults(func=cmd_score)
+
+    d = sub.add_parser("demo", help="end-to-end run on a synthetic repo with known bugs")
+    d.add_argument("--out", required=True, help="empty or new directory for the demo")
+    d.add_argument("--commits", type=int, default=600)
+    d.add_argument("--maturity-days", type=int, default=60)
+    d.set_defaults(func=cmd_demo)
 
     args = p.parse_args(argv)
     return args.func(args)

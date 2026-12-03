@@ -28,6 +28,7 @@ from sklearn.preprocessing import StandardScaler
 from .features import FEATURE_COLUMNS
 from .metrics import summarize
 
+SIZE_FEATURES = ("la", "ld", "lt")
 LOG_FEATURES = ["la", "ld", "lt", "ns", "nd", "nf", "ndev", "age", "nuc", "exp", "rexp", "sexp", "pfix"]
 
 
@@ -65,6 +66,9 @@ def _rankers(train: pd.DataFrame, y_train: np.ndarray, test: pd.DataFrame) -> di
     gb = make_boosting().fit(X_tr, y_train)
     p_lr = lr.predict_proba(X_te)[:, 1]
     p_gb = gb.predict_proba(X_te)[:, 1]
+    # Ablation: the same model without the size features, to see what the rest adds.
+    keep = [k for k, name in enumerate(FEATURE_COLUMNS) if name not in SIZE_FEATURES]
+    p_lr_nosize = make_logistic().fit(X_tr[:, keep], y_train).predict_proba(X_te[:, keep])[:, 1]
     rng = np.random.default_rng(0)
     return {
         "random": rng.random(len(test)),
@@ -72,6 +76,7 @@ def _rankers(train: pd.DataFrame, y_train: np.ndarray, test: pd.DataFrame) -> di
         "smallest change first": 1.0 / (churn + 1.0),
         "logistic regression": p_lr,
         "logistic regression / churn": p_lr / (churn + 1.0),
+        "logistic regression, no size features": p_lr_nosize,
         "gradient boosting": p_gb,
         "gradient boosting / churn": p_gb / (churn + 1.0),
     }
@@ -136,12 +141,17 @@ class RiskModel:
         return self.pipeline.predict_proba(design_matrix(df))[:, 1]
 
     def explain(self, row: pd.DataFrame, top: int = 3) -> list[tuple[str, float]]:
-        """Per-feature contribution to the logit for one commit."""
+        """Features that push this commit's risk up, largest contribution first.
+
+        Only features that are above their training average count. A feature
+        that is *below* average with a negative weight also raises the logit,
+        but "is a fix" is a confusing reason to give for a commit that is not one.
+        """
         scaler, lr = self.pipeline.named_steps["standardscaler"], self.pipeline.named_steps["logisticregression"]
         z = scaler.transform(design_matrix(row))[0]
         contrib = z * lr.coef_[0]
         idx = np.argsort(-contrib)[:top]
-        return [(FEATURE_COLUMNS[k], float(contrib[k])) for k in idx if contrib[k] > 0]
+        return [(FEATURE_COLUMNS[k], float(contrib[k])) for k in idx if contrib[k] > 0 and z[k] > 0]
 
     def save(self, path: str) -> None:
         with open(path, "wb") as fh:
