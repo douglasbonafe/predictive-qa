@@ -1,6 +1,6 @@
 # Drop this into .github/workflows/ of the repository you want to protect.
 #
-# On every pull request it retrains on the repo's own history (seconds for a
+# On every pull request it retrains on the repo's own history (well under a minute for a
 # few thousand commits), scores the PR's commits, and writes a risk table to
 # the job summary. It does not block merges by default. Add --fail-on-high
 # once the team trusts the signal, and pair it with a required reviewer rule
@@ -18,10 +18,10 @@ jobs:
   score:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0          # SZZ needs the whole history
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: pip install git+https://github.com/douglasbonafe/predictive-qa

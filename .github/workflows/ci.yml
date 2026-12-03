@@ -4,17 +4,36 @@ on:
   push:
     branches: [main]
   pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
+      fail-fast: false
       matrix:
         python: ["3.11", "3.12"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install -e '.[dev]'
-      - run: pytest -q
+          cache: pip
+          cache-dependency-path: requirements-lock.txt
+      - name: Install locked dependencies
+        run: |
+          pip install -r requirements-lock.txt
+          pip install -e . --no-deps
+      - name: Tests (SZZ runs on git repositories built inside the tests)
+        run: pytest -q
+      - name: End-to-end demo on the synthetic payments-service repository
+        run: pqa demo --out "$RUNNER_TEMP/demo"
+      - uses: actions/upload-artifact@v4
+        if: matrix.python == '3.12'
+        with:
+          name: demo-report
+          path: ${{ runner.temp }}/demo/report.md
